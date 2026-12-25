@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Batalha da Live</title>
+<style>
+  html, body { margin:0; height:100%; background:#10131f; overflow:hidden; font-family:Arial, sans-serif; }
+  canvas { display:block; width:100%; height:100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+function ajustar() { cv.width = innerWidth; cv.height = innerHeight; }
+ajustar(); addEventListener('resize', ajustar);
+
+const TIMES = {
+  azul:     { cor:'#3aa0ff', nome:'TIME AZUL',     base:0.12, vida:1000, vidaMax:1000 },
+  vermelho: { cor:'#ff4a5a', nome:'TIME VERMELHO', base:0.88, vida:1000, vidaMax:1000 }
+};
+const bonecos = [];
+const textos = [];
+const faiscas = [];
+const feed = [];
+let tremor = 0;
+let vencedor = null;
+const donos = {};
+
+function timeDe(nome) {
+  if (!donos[nome]) donos[nome] = Math.random() < 0.5 ? 'azul' : 'vermelho';
+  return donos[nome];
+}
+function criarBoneco(time, tamanho=1, nome='') {
+  const t = TIMES[time];
+  bonecos.push({
+    time, nome, tamanho,
+    x: cv.width * t.base + (Math.random()-0.5)*60,
+    y: cv.height * (0.55 + Math.random()*0.25),
+    vida: 30 * tamanho, atk: 0, pulo: 0
+  });
+}
+function texto(msg, x, y, cor='#fff', tam=22) {
+  textos.push({ msg, x, y, cor, tam, vida: 90 });
+}
+function explosao(x, y, cor) {
+  for (let i=0;i<14;i++) faiscas.push({ x, y, vx:(Math.random()-0.5)*8, vy:(Math.random()-0.5)*8, vida:30, cor });
+}
+function avisar(msg) {
+  feed.unshift({ msg, vida: 300 });
+  if (feed.length > 5) feed.pop();
+}
+function ladoInimigo(time) { return time === 'azul' ? 'vermelho' : 'azul'; }
+
+for (let i=0;i<4;i++) { criarBoneco('azul'); criarBoneco('vermelho'); }
+
+const socket = io();
+
+socket.on('chat', (d) => {
+  const time = timeDe(d.nome);
+  const t = TIMES[time];
+  texto(d.nome + ': ' + d.texto.slice(0,40), cv.width*t.base, cv.height*0.35, t.cor, 20);
+  const meus = bonecos.filter(b => b.time === time);
+  if (meus.length) meus[Math.floor(Math.random()*meus.length)].pulo = 20;
+  const texto_ = d.texto.toLowerCase();
+  if (texto_.includes('azul')) donos[d.nome] = 'azul';
+  if (texto_.includes('vermelho')) donos[d.nome] = 'vermelho';
+});
+
+socket.on('gift', (d) => {
+  const time = timeDe(d.nome);
+  const t = TIMES[time];
+  const forca = Math.min(d.valor * d.qtd, 500);
+  const qtdBonecos = Math.min(1 + Math.floor(forca / 20), 6);
+  for (let i=0;i<qtdBonecos;i++) criarBoneco(time, 1 + Math.min(forca/100, 2), i===0 ? d.nome : '');
+  const alvo = ladoInimigo(time);
+  TIMES[alvo].vida -= forca * 0.8;
+  TIMES[time].vida = Math.min(TIMES[time].vidaMax, TIMES[time].vida + forca * 0.3);
+  tremor = Math.min(20, 6 + forca / 20);
+  texto(d.nome + ' mandou ' + d.qtd + 'x ' + d.presente + '!', cv.width/2, cv.height*0.2, t.cor, 32);
+  explosao(cv.width/2, cv.height*0.5, t.cor);
+  avisar(d.nome + ' reforçou o ' + t.nome);
+});
+
+socket.on('like', (d) => {
+  const time = timeDe(d.nome);
+  const meus = bonecos.filter(b => b.time === time);
+  if (meus.length) meus[Math.floor(Math.random()*meus.length)].pulo = 12;
+});
+
+socket.on('entrou', (d) => {
+  const time = timeDe(d.nome);
+  criarBoneco(time, 0.8, d.nome);
+  avisar(d.nome + ' entrou no ' + TIMES[time].nome);
+});
+
+function atualizar() {
+  if (vencedor) return;
+  for (const b of bonecos) {
+    const inimigos = bonecos.filter(o => o.time !== b.time);
+    if (!inimigos.length) continue;
+    let alvo = inimigos[0], menor = 1e9;
+    for (const o of inimigos) {
+      const dist = Math.hypot(o.x-b.x, o.y-b.y);
+      if (dist < menor) { menor = dist; alvo = o; }
+    }
+    const vel = 1.2 / b.tamanho + 0.4;
+    if (menor > 40 * b.tamanho) {
+      b.x += ((alvo.x-b.x)/menor) * vel * 2;
+      b.y += ((alvo.y-b.y)/menor) * vel * 2;
+    } else if (b.atk <= 0) {
+      alvo.vida -= 4 * b.tamanho;
+      b.atk = 40;
+      explosao((b.x+alvo.x)/2, (b.y+alvo.y)/2, '#ffd23a');
+    }
+    if (b.atk > 0) b.atk--;
+    if (b.pulo > 0) b.pulo--;
+  }
+  for (let i=bonecos.length-1;i>=0;i--) {
+    if (bonecos[i].vida <= 0) {
+      explosao(bonecos[i].x, bonecos[i].y, TIMES[bonecos[i].time].cor);
+      TIMES[ladoInimigo(bonecos[i].time)].vida = Math.min(1000, TIMES[ladoInimigo(bonecos[i].time)].vida + 5);
+      bonecos.splice(i,1);
+    }
+  }
+  for (const k of ['azul','vermelho']) {
+    if (!bonecos.some(b => b.time === k) && bonecos.length < 40) criarBoneco(k);
+  }
+  if (TIMES.azul.vida <= 0) fim('vermelho');
+  if (TIMES.vermelho.vida <= 0) fim('azul');
+  if (bonecos.length > 80) bonecos.splice(0, bonecos.length - 80);
+}
+
+function fim(time) {
+  vencedor = time;
+  tremor = 25;
+  setTimeout(() => {
+    TIMES.azul.vida = TIMES.azul.vidaMax;
+    TIMES.vermelho.vida = TIMES.vermelho.vidaMax;
+    bonecos.length = 0;
+    for (let i=0;i<4;i++) { criarBoneco('azul'); criarBoneco('vermelho'); }
+    vencedor = null;
+  }, 8000);
+}
+
+function desenharBoneco(b) {
+  const t = TIMES[b.time];
+  const s = 14 * b.tamanho;
+  const y = b.y - (b.pulo > 0 ? Math.sin(b.pulo/20*Math.PI)*30 : 0);
+  ctx.fillStyle = t.cor;
+  ctx.beginPath(); ctx.arc(b.x, y - s*1.6, s*0.7, 0, 7); ctx.fill();
+  ctx.fillRect(b.x - s*0.5, y - s, s, s*1.2);
+  ctx.strokeStyle = t.cor; ctx.lineWidth = 4;
+  const bate = b.atk > 25 ? 12 : 0;
+  ctx.beginPath();
+  ctx.moveTo(b.x, y - s*0.7);
+  ctx.lineTo(b.x + (b.time==='azul'?1:-1)*(s*0.9 + bate), y - s*0.4);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(b.x - s*0.2, y + s*0.2); ctx.lineTo(b.x - s*0.4, y + s*0.9);
+  ctx.moveTo(b.x + s*0.2, y + s*0.2); ctx.lineTo(b.x + s*0.4, y + s*0.9);
+  ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(b.x - s*0.3, y - s*1.7, 3, 3);
+  ctx.fillRect(b.x + s*0.1, y - s*1.7, 3, 3);
+  if (b.nome) {
+    ctx.font = '14px Arial'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff'; ctx.fillText(b.nome, b.x, y - s*2.5);
+  }
+}
+
+function barra(time, x, w) {
+  const t = TIMES[time];
+  const p = Math.max(0, t.vida / t.vidaMax);
+  ctx.fillStyle = '#222'; ctx.fillRect(x, 20, w, 26);
+  ctx.fillStyle = t.cor; ctx.fillRect(x, 20, w * p, 26);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 16px Arial'; ctx.textAlign = 'left';
+  ctx.fillText(t.nome, x + 6, 40);
+}
+
+function desenhar() {
+  ctx.save();
+  if (tremor > 0) { ctx.translate((Math.random()-0.5)*tremor, (Math.random()-0.5)*tremor); tremor *= 0.9; }
+  ctx.fillStyle = '#10131f'; ctx.fillRect(0,0,cv.width,cv.height);
+  ctx.fillStyle = '#1b2036'; ctx.fillRect(0, cv.height*0.5, cv.width, cv.height*0.5);
+  barra('azul', 12, cv.width/2 - 18);
+  barra('vermelho', cv.width/2 + 6, cv.width/2 - 18);
+  bonecos.sort((a,b) => a.y - b.y).forEach(desenharBoneco);
+  for (const f of faiscas) {
+    f.x += f.vx; f.y += f.vy; f.vida--;
+    ctx.fillStyle = f.cor; ctx.fillRect(f.x, f.y, 4, 4);
+  }
+  for (let i=faiscas.length-1;i>=0;i--) if (faiscas[i].vida <= 0) faiscas.splice(i,1);
+  for (const t of textos) {
+    t.y -= 0.6; t.vida--;
+    ctx.globalAlpha = Math.max(0, t.vida/90);
+    ctx.fillStyle = t.cor; ctx.font = 'bold ' + t.tam + 'px Arial'; ctx.textAlign = 'center';
+    ctx.fillText(t.msg, t.x, t.y);
+    ctx.globalAlpha = 1;
+  }
+  for (let i=textos.length-1;i>=0;i--) if (textos[i].vida <= 0) textos.splice(i,1);
+  ctx.textAlign = 'left'; ctx.font = '16px Arial';
+  feed.forEach((f, i) => {
+    f.vida--;
+    ctx.globalAlpha = Math.min(1, f.vida/60);
+    ctx.fillStyle = '#fff'; ctx.fillText(f.msg, 14, cv.height - 20 - i*24);
+    ctx.globalAlpha = 1;
+  });
+  while (feed.length && feed[feed.length-1].vida <= 0) feed.pop();
+  if (vencedor) {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,cv.width,cv.height);
+    ctx.fillStyle = TIMES[vencedor].cor; ctx.font = 'bold 54px Arial'; ctx.textAlign = 'center';
+    ctx.fillText(TIMES[vencedor].nome + ' VENCEU!', cv.width/2, cv.height/2);
+  }
+  ctx.restore();
+}
+
+function loop() { atualizar(); desenhar(); requestAnimationFrame(loop); }
+loop();
+</script>
+</body>
+</html>
